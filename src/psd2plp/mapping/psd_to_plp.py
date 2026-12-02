@@ -1,10 +1,13 @@
 from __future__ import annotations
 import io
 import math
+from pathlib import Path
 from psd_tools import PSDImage
 from PIL import Image
 from psd2plp.pixellab.model import PlpProject, PlpObject, PlpResource, argb_to_int
 from psd2plp.psd.effects import read_effects
+from psd2plp.psd.fontfiles import resolve_font_file
+from psd2plp.psd.textplace import place_text_with_font
 
 
 def _layer_png(layer) -> bytes | None:
@@ -171,6 +174,17 @@ def _apply_caps(layer, txt: str) -> str:
     return "".join(out)
 
 
+def _font_name(layer):
+    """Nom PostScript de la police du premier run (ex. 'PlusJakartaSans-Bold')."""
+    try:
+        idx = _first_run(layer).get("Font")
+        fonts = (layer.resource_dict or {}).get("FontSet", [])
+        name = fonts[int(idx) if idx is not None else 0].get("Name")
+        return str(name).strip("'\" \ufeff")
+    except Exception:
+        return None
+
+
 def _group_has_blend(group) -> bool:
     try:
         for sub in group.descendants():
@@ -190,6 +204,17 @@ def convert_psd(psd_path: str, bg_color: int = -1) -> PlpProject:
     proj.raw_template["_container_w"] = int(REF_WIDTH)
     proj.raw_template["_container_h"] = int(container_h)
     used = set()
+    fonts_used = {}
+
+    def add_font(path):
+        key = str(path)
+        if key not in fonts_used:
+            rname = f"r{len(used):04d}"
+            used.add(rname)
+            proj.resources.append(PlpResource(name=rname, kind=Path(path).suffix.lower().lstrip("."),
+                                              data=Path(path).read_bytes()))
+            fonts_used[key] = rname
+        return fonts_used[key]
 
     def walk(container):
         # psd-tools itère déjà du bas vers le haut
@@ -228,6 +253,21 @@ def convert_psd(psd_path: str, bg_color: int = -1) -> PlpProject:
                 if not txt.strip():
                     continue
                 g = _text_geometry(layer, scale, txt, b, psd.width)
+                font_path = resolve_font_file(_font_name(layer))
+                font_res = add_font(font_path) if font_path else None
+                if font_path:
+                    sheet = _first_run(layer)
+                    sy = _matrix_scale_y(layer) or 1.0
+                    fg = place_text_with_font(
+                        text=txt, font_path=font_path,
+                        em=float(sheet.get("FontSize") or 32.0) * sy * TEXT_SIZE_FACTOR,
+                        scale=scale, bbox=b, justification=_justification(layer),
+                        rotation_deg=_matrix_rotation(layer), tracking=sheet.get("Tracking") or 0,
+                        leading=(float(sheet["Leading"]) * sy if sheet.get("Leading") else None),
+                        auto_leading=bool(sheet.get("AutoLeading", True)),
+                    )
+                    if fg:
+                        g = fg
                 proj.objects.append(PlpObject(
                     kind="text",
                     x=g["x"], y=g["y"],
@@ -238,6 +278,9 @@ def convert_psd(psd_path: str, bg_color: int = -1) -> PlpProject:
                     max_width=g["max_width"],
                     alignment=g["alignment"],
                     rotation=g["rotation"],
+                    font_resource=font_res,
+                    letter_spacing=g.get("letter_spacing", 0),
+                    line_spacing=g.get("line_spacing", 0),
                 ))
                 continue
 
