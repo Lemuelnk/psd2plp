@@ -2,14 +2,17 @@
 """Telecharge les polices manquantes d'un PSD et les range sous leur nom PostScript
 (data/fonts/downloaded/psd/<Nom>.ttf), pour que le moteur les embarque.
 
-Ordre : depot Google Fonts (fichier statique exact), puis Font Engine (download_font).
+Ordre : Google Fonts (fichier statique), Google Fonts (fichier variable + instance avec fonttools), Font Engine.
 Usage : fetch_psd_fonts.py [CODE ...]   (par defaut : ALPHA BRAVO CHARLIE DELTA)
 """
 import collections
+import io
 import json
 import re
 import shutil
 import sys
+import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -22,6 +25,7 @@ TESTSET = json.loads(Path(__file__).with_name("testset.json").read_text(encoding
 DEST = ROOT / "data" / "fonts" / "downloaded" / "psd"
 GOOGLE = "https://raw.githubusercontent.com/google/fonts/main"
 MAGIC = (b"\x00\x01\x00\x00", b"OTTO", b"true")
+FOLDERS = ("ofl", "apache", "ufl")
 WEIGHTS = {"thin": 100, "extralight": 200, "ultralight": 200, "light": 300, "regular": 400, "book": 400,
            "medium": 500, "semibold": 600, "demibold": 600, "bold": 700, "extrabold": 800, "ultrabold": 800,
            "black": 900, "heavy": 900}
@@ -43,17 +47,49 @@ def used_fonts(psd):
     return c
 
 
-def from_google(fam, name):
-    key = re.sub(r"[^a-z0-9]", "", fam.lower())
-    for folder in ("ofl", "apache", "ufl"):
+def fetch(rel):
+    url = GOOGLE + "/" + urllib.parse.quote(rel, safe="/")
+    try:
+        with urllib.request.urlopen(url, timeout=40) as r:
+            return r.read(), "ok"
+    except urllib.error.HTTPError as e:
+        return None, "HTTP %d" % e.code
+    except Exception as e:
+        return None, type(e).__name__
+
+
+def from_static(fam, key, name):
+    for folder in FOLDERS:
         for rel in (f"{folder}/{key}/static/{name}.ttf", f"{folder}/{key}/{name}.ttf"):
+            data, status = fetch(rel)
+            print("      ", rel, "->", status)
+            if data and data[:4] in MAGIC:
+                return data
+    return None
+
+
+def from_variable(fam, key, weight, italic):
+    try:
+        from fontTools.ttLib import TTFont
+        from fontTools.varLib import instancer
+    except Exception:
+        print("       fonttools indisponible (pip install fonttools)")
+        return None
+    fn = f"{fam}{'-Italic' if italic else ''}[wght].ttf"
+    for folder in FOLDERS:
+        rel = f"{folder}/{key}/{fn}"
+        data, status = fetch(rel)
+        print("      ", rel, "->", status)
+        if data and data[:4] in MAGIC:
             try:
-                data = urllib.request.urlopen(f"{GOOGLE}/{rel}", timeout=30).read()
-            except Exception:
-                continue
-            if data[:4] in MAGIC:
-                return data, rel
-    return None, None
+                inst = instancer.instantiateVariableFont(TTFont(io.BytesIO(data)), {"wght": weight})
+                buf = io.BytesIO()
+                inst.save(buf)
+                return buf.getvalue()
+            except Exception as e:
+                print("       instance impossible :", type(e).__name__, str(e)[:100])
+                return None
+    return None
 
 
 def from_font_engine(slug, weight, italic):
@@ -67,7 +103,7 @@ def from_font_engine(slug, weight, italic):
             p = font_engine.HERE / rel
         return p if p.is_file() else None
     except Exception as e:
-        print("      Font Engine :", type(e).__name__, str(e)[:140])
+        print("       Font Engine :", type(e).__name__, str(e)[:100])
         return None
 
 
@@ -85,16 +121,17 @@ for name in missing:
     italic = "italic" in s
     s = s.replace("italic", "") or "regular"
     weight = WEIGHTS.get(s, 400)
+    key = re.sub(r"[^a-z0-9]", "", fam.lower())
     slug = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "-", fam).lower()
-    print("-", name, "| poids", weight, "| famille", slug)
-    data, rel = from_google(fam, name)
+    print("-", name, "| poids", weight)
+    data = from_static(fam, key, name) or from_variable(fam, key, weight, italic)
     if data:
         (DEST / f"{name}.ttf").write_bytes(data)
-        print("   OK (Google Fonts :", rel, ")")
+        print("   OK ->", DEST / f"{name}.ttf", round(len(data) / 1e3), "Ko")
         continue
     p = from_font_engine(slug, weight, italic)
     if p:
         shutil.copyfile(p, DEST / f"{name}{p.suffix.lower()}")
-        print("   OK (Font Engine :", p.name, ")")
+        print("   OK (Font Engine)")
     else:
-        print("   ECHEC : introuvable (famille variable seulement, ou reseau coupe)")
+        print("   ECHEC : introuvable")
