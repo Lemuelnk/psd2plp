@@ -30,8 +30,22 @@ def test_right_and_center_anchor_the_ink_edge():
     assert place("center")["alignment"] == tp.ALIGN["center"]
 
 
-def test_rotated_text_is_left_to_the_caller():
-    assert place("left", rotation_deg=5.0) is None
+def test_rotated_text_ink_center_lands_on_the_target():
+    import math
+
+    for angle in (90.0, -90.0, 45.0, 15.0):
+        g = tp.place_text_with_font(text="ABCDEFGHIJ", font_path="x.ttf", em=100.0, scale=SCALE,
+                                    bbox=(400, 300, 600, 500), justification="left", rotation_deg=angle,
+                                    metrics=METRICS, ink=fake_ink, adv=lambda ln: 20.0 * len(ln) + 4.0)
+        assert g["rotation"] == angle
+        pad = tp.PAD_CONTAINER / SCALE
+        wb, hb = 204.0 + 2 * pad, (1.0 + 0.3) * 100.0
+        icx, icy = pad + (2.0 + 202.0) / 2, (30.0 + 100.0) / 2
+        t = math.radians(angle)
+        dx, dy = icx - wb / 2, icy - hb / 2
+        cx, cy = g["x"] / SCALE + wb / 2, g["y"] / SCALE + hb / 2
+        assert abs(cx + dx * math.cos(t) - dy * math.sin(t) - 500) < 1e-6
+        assert abs(cy + dx * math.sin(t) + dy * math.cos(t) - 400) < 1e-6
 
 
 def test_tracking_and_leading_units():

@@ -58,7 +58,7 @@ def resolve_font_file(ps_name: str | None) -> Path | None:
 
 @lru_cache(maxsize=64)
 def font_metrics(path: str) -> dict:
-    """yMax (boite globale de la police), ascendante, descendante et ecart de ligne, en em."""
+    """yMax / yMin (boite globale de la police, table head), ascendante, descendante, ecart de ligne (hhea), en em."""
     b = Path(path).read_bytes()
     n = struct.unpack_from(">H", b, 4)[0]
     tables = {}
@@ -66,6 +66,7 @@ def font_metrics(path: str) -> dict:
         tag, _cs, off, _ln = struct.unpack_from(">4sIII", b, 12 + 16 * i)
         tables[tag.decode("latin1")] = off
     upm = struct.unpack_from(">H", b, tables["head"] + 18)[0]
+    ymin = struct.unpack_from(">h", b, tables["head"] + 38)[0] / upm
     ymax = struct.unpack_from(">h", b, tables["head"] + 42)[0] / upm
     asc, desc, gap = (v / upm for v in struct.unpack_from(">hhh", b, tables["hhea"] + 4))
-    return {"yMax": ymax, "ascent": asc, "descent": -desc, "gap": gap}
+    return {"yMax": ymax, "yMin": ymin, "ascent": asc, "descent": -desc, "gap": gap}
